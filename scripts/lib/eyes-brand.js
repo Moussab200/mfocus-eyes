@@ -10,6 +10,9 @@ const SAMPLE_COUNT = 9;
 const MAX_SIDE = 480;
 const SIMILARITY = 0.92;
 const REFERENCE_SCALES = [1, 0.9, 0.95, 1.05, 1.1];
+const BADGE_SCALES = [
+  1, 0.7, 0.75, 0.6, 0.65, 0.8, 0.85, 0.9, 0.95, 1.05, 1.1, 1.15, 1.2,
+];
 const BADGE_REFERENCE = path.resolve(__dirname, '../../test/fixtures/eyes/badge-ref.png');
 const BADGE_WIDTH = 250;
 const BADGE_HEIGHT = 40;
@@ -495,7 +498,7 @@ async function preparePublishedBadge(scaled) {
     height: Math.floor(scaled.height * 0.25),
   };
   const references = [];
-  for (const factor of REFERENCE_SCALES) {
+  for (const factor of BADGE_SCALES) {
     const width = Math.round(BADGE_WIDTH * factor);
     const height = Math.round(BADGE_HEIGHT * factor);
     if (width > region.width || height > region.height) continue;
