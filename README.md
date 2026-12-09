@@ -23,3 +23,7 @@ The brand template is `test/fixtures/eyes/badge-ref.png`; replace it with a crop
 Messages are in Arabic. Scores are heuristic estimates, not a trained model.
 
 License: MIT.
+
+## Notes
+- Fixture `test/fixtures/eyes/badge-ref.png` is also stored as text in `badge-ref.png.b64` (base64, decode to get the PNG; sha256 starts 29a8fc1150a8ab70).
+- Needs Node >= 20 and ffmpeg/ffprobe on PATH (we use ffmpeg 9.0 full build). No npm dependencies.
