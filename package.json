@@ -1,0 +1,8 @@
+{
+  "name": "mfocus-eyes",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": false,
+  "description": "Local film watcher for short vertical videos (Node.js + ffmpeg, no deps)",
+  "engines": { "node": ">=20" }
+}

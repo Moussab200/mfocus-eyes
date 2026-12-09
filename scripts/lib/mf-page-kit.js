@@ -2,6 +2,7 @@
 'use strict';
 // Plain browser JS. No clock, DOM, I/O, dependencies or mutable animation state.
 const PAPER = '#f8f0dc', INK = '#39251e';
+const BADGE_TEXT_TOP = 160; // Badge bottom: 32 + 112; reserved margin: 16.
 function stylePalette() {
   const palette = root.MF_STYLE;
   if (palette === undefined || palette === null) return null;
@@ -75,6 +76,177 @@ function parchment(ctx) {
   } finally { ctx.restore(); }
 }
 
+function drawSafeText(ctx, frame, draw, initial) {
+  const commands = [], states = [];
+  const stateMethods = ['save', 'restore', 'translate', 'rotate', 'scale', 'transform', 'setTransform', 'resetTransform', 'setLineDash'];
+  const pathMethods = ['closePath', 'moveTo', 'lineTo', 'arc', 'arcTo', 'bezierCurveTo', 'quadraticCurveTo', 'ellipse', 'roundRect'];
+  const drawMethods = ['beginPath', 'rect', 'clip', 'fill', 'stroke', 'fillRect', 'strokeRect', 'clearRect',
+    'drawImage', 'fillText', 'strokeText', ...pathMethods];
+  const unsafe = () => new Error('تعذر تأكيد أمان النص قرب شعار القناة');
+  const validMatrix = m => m && ['a', 'b', 'c', 'd', 'e', 'f'].every(key => Number.isFinite(m[key]));
+  const native = typeof ctx.getTransform === 'function' ? ctx.getTransform() : undefined;
+  if (!validMatrix(native === undefined ? initial : native)) throw unsafe();
+  let matrix = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map(key => [key, (native === undefined ? initial : native)[key]]));
+  // Establish a known frame transform when a context cannot report its transform.
+  if (native === undefined) {
+    if (typeof ctx.setTransform !== 'function') throw unsafe();
+    ctx.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+  }
+  let clip = null, pathBox = null, pathKnown = false;
+  let depth = 0, hasText = false, minY = Infinity, maxY = -Infinity;
+
+  function box(left, top, right, bottom) {
+    if (![left, top, right, bottom].every(Number.isFinite) || right < left || bottom < top) throw unsafe();
+    const points = [left, right].flatMap(x => [top, bottom].map(y =>
+      [matrix.a * x + matrix.c * y + matrix.e, matrix.b * x + matrix.d * y + matrix.f]));
+    if (!points.flat().every(Number.isFinite)) throw unsafe();
+    return { left: Math.min(...points.map(p => p[0])), top: Math.min(...points.map(p => p[1])),
+      right: Math.max(...points.map(p => p[0])), bottom: Math.max(...points.map(p => p[1])) };
+  }
+  function include(bounds) {
+    if (!bounds || !Object.values(bounds).every(Number.isFinite) ||
+        bounds.right < bounds.left || bounds.bottom < bounds.top) throw unsafe();
+    minY = Math.min(minY, bounds.top); maxY = Math.max(maxY, bounds.bottom);
+  }
+  function padding() {
+    const value = ctx.lineWidth * Math.max(1, ctx.miterLimit) / 2;
+    if (!Number.isFinite(value) || value < 0) throw unsafe();
+    return value;
+  }
+  function multiply([a, b, c, d, e, f]) {
+    const m = matrix;
+    matrix = { a: m.a * a + m.c * b, b: m.b * a + m.d * b,
+      c: m.a * c + m.c * d, d: m.b * c + m.d * d,
+      e: m.a * e + m.c * f + m.e, f: m.b * e + m.d * f + m.f };
+    if (!validMatrix(matrix)) throw unsafe();
+  }
+
+  const recording = new Proxy(ctx, {
+    set(target, key, value) {
+      if (typeof value === 'function' || stateMethods.includes(key) || drawMethods.includes(key) ||
+          ['measureText', 'getTransform', 'getLineDash', 'canvas'].includes(key)) throw unsafe();
+      if (!Reflect.set(target, key, value, target)) throw unsafe();
+      commands.push([null, [key, value]]);
+      return true;
+    },
+    get(target, key) {
+      if (key === 'getTransform') return () => ({ ...matrix });
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      if (key === 'measureText' || key === 'getLineDash') return value.bind(target);
+      if (!stateMethods.includes(key) && !drawMethods.includes(key)) throw unsafe();
+      return (...args) => {
+        let method = key;
+        if (key === 'save') {
+          target.save(); states.push({ matrix, clip }); depth++;
+        } else if (key === 'restore') {
+          if (!depth) throw unsafe();
+          target.restore(); ({ matrix, clip } = states.pop()); depth--;
+        } else if (['translate', 'rotate', 'scale', 'transform', 'setTransform', 'resetTransform'].includes(key)) {
+          let next;
+          if (key === 'translate') next = [1, 0, 0, 1, args[0], args[1]];
+          else if (key === 'scale') next = [args[0], 0, 0, args[1], 0, 0];
+          else if (key === 'rotate') {
+            const c = Math.cos(args[0]), s = Math.sin(args[0]);
+            next = [c, s, -s, c, 0, 0];
+          } else if (key === 'resetTransform') next = [1, 0, 0, 1, 0, 0];
+          else if (key === 'setTransform' && args.length === 0) next = [1, 0, 0, 1, 0, 0];
+          else if (key === 'setTransform' && args.length === 1 && args[0] && typeof args[0] === 'object') {
+            const m = args[0];
+            if (m.is2D === false || Object.keys(m).some(name => !['a', 'b', 'c', 'd', 'e', 'f'].includes(name))) throw unsafe();
+            next = [m.a ?? 1, m.b ?? 0, m.c ?? 0, m.d ?? 1, m.e ?? 0, m.f ?? 0];
+          } else next = args;
+          if (next.length !== 6 || !next.every(Number.isFinite)) throw unsafe();
+          if (key === 'setTransform' || key === 'resetTransform') {
+            matrix = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name, i) => [name, next[i]]));
+            method = 'setTransform'; args = next;
+          } else multiply(next);
+        } else if (key === 'setLineDash') {
+          if (!Array.isArray(args[0]) || !args[0].every(item => Number.isFinite(item) && item >= 0)) throw unsafe();
+          args = [args[0].slice()]; value.apply(target, args);
+        } else if (key === 'beginPath') {
+          pathKnown = true; pathBox = null;
+        } else if (key === 'rect') {
+          const [x, y, width, height] = args;
+          if (![x, y, width, height].every(Number.isFinite)) throw unsafe();
+          const bounds = box(Math.min(x, x + width), Math.min(y, y + height), Math.max(x, x + width), Math.max(y, y + height));
+          if (pathKnown) pathBox = pathBox ? {
+            left: Math.min(pathBox.left, bounds.left), top: Math.min(pathBox.top, bounds.top),
+            right: Math.max(pathBox.right, bounds.right), bottom: Math.max(pathBox.bottom, bounds.bottom)
+          } : bounds;
+        } else if (key === 'clip') {
+          if ((args.length === 0 || typeof args[0] === 'string') && pathKnown && pathBox) {
+            clip = clip ? {
+              left: Math.max(clip.left, pathBox.left), top: Math.max(clip.top, pathBox.top),
+              right: Math.min(clip.right, pathBox.right), bottom: Math.min(clip.bottom, pathBox.bottom)
+            } : pathBox;
+          }
+        } else if (pathMethods.includes(key)) {
+          pathKnown = false;
+        }
+
+        if (key === 'fillText' || key === 'strokeText') {
+          const [text, x, y, maxWidth] = args;
+          if (typeof text !== 'string' || ![x, y].every(Number.isFinite) ||
+              (maxWidth !== undefined && (!Number.isFinite(maxWidth) || maxWidth <= 0))) throw unsafe();
+          const metrics = target.measureText(text);
+          if (!metrics || !Number.isFinite(metrics.width) || metrics.width < 0 ||
+              (maxWidth !== undefined && maxWidth < metrics.width)) throw unsafe();
+          const cleanEffects = [target.shadowBlur, target.shadowOffsetX, target.shadowOffsetY].every(value => value === 0) &&
+            (target.filter === undefined || target.filter === 'none');
+          if (cleanEffects && ['actualBoundingBoxLeft', 'actualBoundingBoxRight',
+            'actualBoundingBoxAscent', 'actualBoundingBoxDescent'].every(name => Number.isFinite(metrics[name]))) {
+            const p = key === 'strokeText' ? padding() : 0;
+            include(box(x - metrics.actualBoundingBoxLeft - p, y - metrics.actualBoundingBoxAscent - p,
+              x + metrics.actualBoundingBoxRight + p, y + metrics.actualBoundingBoxDescent + p));
+          } else {
+            // A recorded rectangular clip bounds the actual painted pixels, including effects.
+            if (!clip || clip.right <= clip.left || clip.bottom <= clip.top) throw unsafe();
+            include(clip);
+          }
+          hasText = true;
+        } else if (key === 'fillRect' || key === 'strokeRect') {
+          const [x, y, width, height] = args;
+          if (![x, y, width, height].every(Number.isFinite)) throw unsafe();
+          const p = key === 'strokeRect' ? padding() : 0;
+          include(box(Math.min(x, x + width) - p, Math.min(y, y + height) - p,
+            Math.max(x, x + width) + p, Math.max(y, y + height) + p));
+        }
+        commands.push([method, args]);
+      };
+    }
+  });
+
+  ctx.save();
+  try {
+    draw(recording, frame);
+    if (depth !== 0) throw unsafe();
+  } finally {
+    while (depth > 0) { ctx.restore(); depth--; }
+    ctx.restore();
+  }
+  const shift = hasText ? Math.max(0, BADGE_TEXT_TOP + 1 - minY) : 0;
+  if (!Number.isFinite(shift) || (hasText && maxY + shift + 1 > 1920)) {
+    throw new Error('لا توجد مساحة آمنة للنص أسفل شعار القناة');
+  }
+
+  try {
+    if (shift) {
+      const m = native === undefined ? initial : native;
+      ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f + shift);
+    }
+    for (const [method, args] of commands) {
+      if (method === null) { Reflect.set(ctx, args[0], args[1], ctx); continue; }
+      if (method === 'setTransform') ctx.setTransform(...args.slice(0, 5), args[5] + shift);
+      else ctx[method](...args);
+      if (method === 'save') depth++;
+      if (method === 'restore') depth--;
+    }
+  } finally {
+    while (depth > 0) { ctx.restore(); depth--; }
+  }
+}
+
 function create(ctx, mf) {
   if (!ctx || !mf?.elements || !mf.state) throw new Error('Canvas context and window.MF are required');
   const elements = new Map();
@@ -96,12 +268,14 @@ function create(ctx, mf) {
     const color = palette && d.color === INK ? styleInk(palette) : d.color;
     const frame = Object.freeze({ t: Math.max(0, t - edit.time), color: edit.color ?? color, paper: palette?.bg || PAPER });
     // Edit displacement is in frame pixels; scaling is around the default pivot.
+    const x = d.x + edit.x, y = (name === 'caption' ? edit.baseline ?? d.y : d.y) + edit.y;
+    const scale = d.scale * edit.scale;
     ctx.save();
     try {
-      ctx.translate(d.x + edit.x, (name === 'caption' ? edit.baseline ?? d.y : d.y) + edit.y);
-      ctx.scale(d.scale * edit.scale, d.scale * edit.scale);
+      ctx.translate(x, y);
+      ctx.scale(scale, scale);
       ctx.fillStyle = frame.color; ctx.strokeStyle = frame.color;
-      element.draw(ctx, frame);
+      drawSafeText(ctx, frame, element.draw, { a: scale, b: 0, c: 0, d: scale, e: x, f: y });
     } finally { ctx.restore(); }
   }
   function drawAll(t) {
