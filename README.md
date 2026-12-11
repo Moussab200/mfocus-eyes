@@ -27,3 +27,13 @@ License: MIT.
 ## Notes
 - Fixture `test/fixtures/eyes/badge-ref.png` is also stored as text in `badge-ref.png.b64` (base64, decode to get the PNG; sha256 starts 29a8fc1150a8ab70).
 - Needs Node >= 20 and ffmpeg/ffprobe on PATH (we use ffmpeg 9.0 full build). No npm dependencies.
+
+## Human eyes (two-pass viewer review)
+
+`node scripts/eyes-human.js <film.mp4> [--json]`
+
+Watches a vertical Short like a person on a phone:
+1. **Pass 1:** the whole film at 2 frames/s (timestamped 2x2 sheets) plus a local Whisper transcript with times; the model reacts as a viewer (first look, story, problems with seconds, swipe point, score).
+2. **Pass 2:** an independent inspector sees 8 frames/s of the first and last 4 s plus the final frame, and confirms or withdraws pass-1 claims inside those windows.
+
+Needs ffmpeg/ffprobe and the Codex CLI with a vision-capable model (`codex exec -i`). Set `EYES_LANE` to route through your own lane script instead.
